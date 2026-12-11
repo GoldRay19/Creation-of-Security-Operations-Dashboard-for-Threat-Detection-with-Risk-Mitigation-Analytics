@@ -18,8 +18,25 @@ os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "soc_dashboard.db")
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+def load_session_secret():
+    # Every Gunicorn worker must use the same key to sign session cookies.
+    configured = os.getenv("SECRET_KEY")
+    if configured:
+        return configured
+    secret_path = os.path.join(DATA_DIR, ".session_secret")
+    try:
+        with open(secret_path, "x", encoding="utf-8") as handle:
+            handle.write(secrets.token_urlsafe(48))
+    except FileExistsError:
+        pass
+    with open(secret_path, "r", encoding="utf-8") as handle:
+        value = handle.read().strip()
+    if not value:
+        raise RuntimeError("Session secret file is empty; set SECRET_KEY in Render environment.")
+    return value
+
 app.config.update(
-    SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_hex(32),
+    SECRET_KEY=load_session_secret(),
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.getenv("RENDER", "") == "true",
@@ -172,13 +189,20 @@ def home():
 def health():
     return jsonify(status="ok", service="soc-dashboard", timestamp=now())
 
+@app.get("/favicon.ico")
+def favicon():
+    from flask import Response
+    return Response(status=204)
+
 @app.post("/api/auth/register")
 def register():
     data = request.get_json(silent=True) or {}
     email = str(data.get("email","")).strip().lower()
     password = str(data.get("password",""))
-    if len(email) > 254 or "@" not in email or len(password) < 10:
-        return jsonify(error="Enter a valid email and a password of at least 10 characters."), 400
+    if len(email) > 254 or email.count("@") != 1 or "." not in email.rsplit("@", 1)[-1] or len(password) < 10:
+        return jsonify(error="Enter a valid email address and a password of at least 10 characters."), 400
+    if len(password) > 256:
+        return jsonify(error="Password must be 256 characters or fewer."), 400
     try:
         with db() as con:
             cur = con.execute("INSERT INTO users(email,password_hash,role,created_at) VALUES(?,?,?,?)",
