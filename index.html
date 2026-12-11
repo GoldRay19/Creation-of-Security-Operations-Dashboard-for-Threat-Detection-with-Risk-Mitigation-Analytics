@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080d18"><title>SentinelSOC — Threat Intelligence & Response</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="auth-screen" class="auth-wrap">
+ <div class="auth-card">
+  <div class="brand-mark">S<span>+</span></div><p class="eyebrow">SECURITY OPERATIONS CENTER</p>
+  <h1>See the signal.<br><em>Stop the threat.</em></h1>
+  <p class="muted">AI-assisted threat detection, risk intelligence and incident response in one workspace.</p>
+  <form id="login-form">
+   <label>Email address<input name="email" type="email" autocomplete="username" placeholder="analyst@company.com" required></label>
+   <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="At least 10 characters" required></label>
+   <button class="btn primary full" type="submit">Sign in <span>→</span></button>
+  </form>
+  <div class="auth-foot"><span id="auth-error" class="error"></span><span>New here? <button id="show-register" class="link-btn">Create analyst account</button></span></div>
+  <p class="tiny muted">Use your own account. No default production credentials are enabled.</p>
+ </div>
+ <div class="auth-aside"><div class="orb"></div><div class="aside-copy"><span class="live-dot"></span> THREAT INTELLIGENCE / LIVE WORKSPACE<h2>Clarity in the<br>noise of security.</h2><p>Correlate events. Prioritize risk. Respond with confidence.</p></div><div class="aside-bottom">SENTINELSOC <span>●</span> DEFENSE IN DEPTH</div></div>
+</div>
+<div id="app" class="app hidden">
+ <aside class="sidebar">
+  <a class="logo" href="#"><span class="logo-icon">S</span><span>sentinel<span class="logo-light">soc</span><small>THREAT OPERATIONS</small></span></a>
+  <div class="workspace-label">WORKSPACE</div>
+  <nav>
+   <button class="nav-item active" data-view="overview"><b>◫</b> Overview</button>
+   <button class="nav-item" data-view="incidents"><b>⌁</b> Incidents <span id="nav-open" class="nav-count">0</span></button>
+   <button class="nav-item" data-view="intelligence"><b>◎</b> Threat intelligence</button>
+   <button class="nav-item" data-view="ingest"><b>⇧</b> Event ingestion</button>
+   <button class="nav-item" data-view="audit"><b>≋</b> Audit trail</button>
+  </nav>
+  <div class="sidebar-bottom"><div class="system-state"><span class="live-dot"></span><div><b>Detection engine</b><small>Operational · local analysis</small></div></div><div class="user-box"><div class="avatar" id="user-avatar">A</div><div class="user-meta"><b id="user-email">Analyst</b><small id="user-role">Security analyst</small></div><button id="logout" title="Sign out">↗</button></div></div>
+ </aside>
+ <main class="main">
+  <header class="topbar"><div><div class="crumb">SECURITY / <span id="crumb-current">OVERVIEW</span></div><h1 id="page-title">Security overview</h1></div><div class="top-actions"><span class="environment"><i></i> DEMO DATA + INGESTED EVENTS</span><button id="refresh" class="icon-btn" title="Refresh data">↻</button><button id="export" class="btn outline">↓ Export report</button></div></header>
+  <section id="view-overview" class="view">
+   <div class="welcome-row"><div><p class="muted">Your environment at a glance</p><h2>Good defense starts with <span>visibility.</span></h2></div><div class="updated">LAST SYNC <b id="last-sync">—</b></div></div>
+   <div class="metric-grid">
+    <article class="metric"><div class="metric-top">TOTAL EVENTS <span>↗</span></div><strong id="m-total">—</strong><small>All recorded telemetry</small><div class="metric-line"></div></article>
+    <article class="metric"><div class="metric-top">OPEN INCIDENTS <span class="amber">◉</span></div><strong id="m-open">—</strong><small>Awaiting analyst action</small><div class="metric-line amber-line"></div></article>
+    <article class="metric"><div class="metric-top">CRITICAL THREATS <span class="red">◆</span></div><strong id="m-critical">—</strong><small>Critical severity · open</small><div class="metric-line red-line"></div></article>
+    <article class="metric"><div class="metric-top">AVERAGE RISK <span>⌁</span></div><strong id="m-risk">—<small>/100</small></strong><small>Across open incidents</small><div class="metric-line purple-line"></div></article>
+   </div>
+   <div class="panel-grid">
+    <article class="panel chart-panel"><div class="panel-head"><div><p class="eyebrow">TELEMETRY</p><h3>Event activity</h3></div><span class="tag">Last 7 recorded days</span></div><div id="trend-chart" class="chart-area"></div><div class="chart-legend"><span><i></i> Total events</span><span><i class="legend-red"></i> High + critical</span></div></article>
+    <article class="panel"><div class="panel-head"><div><p class="eyebrow">RISK POSTURE</p><h3>Severity distribution</h3></div></div><div id="severity-chart" class="severity-chart"></div><div id="severity-legend" class="severity-legend"></div></article>
+   </div>
+   <article class="panel"><div class="panel-head"><div><div><p class="eyebrow">PRIORITY QUEUE</p><h3>Recent security events</h3></div></div><button class="text-btn" data-goto="incidents">View all incidents →</button></div><div class="table-wrap"><table><thead><tr><th>EVENT</th><th>SOURCE IP</th><th>SEVERITY</th><th>RISK</th><th>STATUS</th><th></th></tr></thead><tbody id="recent-table"></tbody></table></div></article>
+  </section>
+  <section id="view-incidents" class="view hidden"><div class="section-intro"><div><p class="muted">Investigate, triage and resolve security events.</p></div><button class="btn primary" data-goto="ingest">＋ Ingest event</button></div><div class="filters"><input id="search-events" placeholder="Search message, IP, user or asset…"><select id="filter-severity"><option value="all">All severities</option><option>critical</option><option>high</option><option>medium</option><option>low</option></select><select id="filter-status"><option value="all">All statuses</option><option>open</option><option>investigating</option><option>resolved</option><option>false_positive</option></select><select id="filter-source"><option value="all">All sources</option><option>authentication</option><option>network</option><option>endpoint</option><option>vulnerability</option><option>dns</option><option>firewall</option></select></div><article class="panel"><div class="table-wrap"><table><thead><tr><th>EVENT / ASSET</th><th>IP / USER</th><th>SEVERITY</th><th>RISK</th><th>MITRE</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody id="events-table"></tbody></table></div><div id="empty-events" class="empty hidden">No matching events. Try changing the filters or ingest telemetry.</div></article></section>
+  <section id="view-intelligence" class="view hidden"><div class="section-intro"><div><p class="muted">Map detected activity to adversary techniques and event classes.</p></div><span class="tag">MITRE ATT&amp;CK aligned</span></div><div class="notice"><b>ⓘ Intelligence provenance</b><span>Technique mapping is based on event patterns. External threat-feed enrichment is not connected; indicators are not independently verified.</span></div><div class="panel-grid"><article class="panel"><div class="panel-head"><div><p class="eyebrow">ATT&amp;CK ENTERPRISE</p><h3>Observed techniques</h3></div></div><div id="techniques-list" class="intel-list"></div></article><article class="panel"><div class="panel-head"><div><p class="eyebrow">TELEMETRY MIX</p><h3>Event categories</h3></div></div><div id="types-list" class="intel-list"></div></article></div></section>
+  <section id="view-ingest" class="view hidden"><div class="section-intro"><div><p class="muted">Send security telemetry to the analysis engine.</p></div></div><div class="panel-grid ingest-grid"><article class="panel form-panel"><div class="panel-head"><div><p class="eyebrow">MANUAL INGESTION</p><h3>Analyze a security event</h3></div><span class="tag">JSON API</span></div><form id="ingest-form" class="ingest-form"><label>Event category<select name="event_type"><option>authentication</option><option>network</option><option>endpoint</option><option>vulnerability</option><option>dns</option><option>firewall</option></select></label><label>Source IP<input name="source_ip" placeholder="203.0.113.10" required></label><label>Username<input name="username" placeholder="analyst / unknown"></label><label>Asset / hostname<input name="asset" placeholder="vpn-gateway-01"></label><label>Failed login attempts<input name="failed_attempts" type="number" min="0" placeholder="0"></label><label>Outbound bytes<input name="bytes_out" type="number" min="0" placeholder="0"></label><label class="wide">Event description<textarea name="message" rows="4" placeholder="Describe the observed activity, indicator or alert…" required></textarea></label><button class="btn primary" type="submit">Analyze &amp; ingest event →</button><div id="ingest-result" class="result-box wide hidden"></div></form></article><article class="panel upload-panel"><div class="panel-head"><div><p class="eyebrow">BULK INGESTION</p><h3>Import CSV telemetry</h3></div><span>⇧</span></div><p class="muted">Upload up to 500 rows. Required columns: <code>event_type</code>, <code>source_ip</code>, <code>message</code>. Optional: source, username, asset, failed_attempts, bytes_out.</p><form id="csv-form"><label class="file-drop"> <span>＋</span><b>Choose a CSV file</b><small>CSV · Maximum 2 MB</small><input type="file" name="file" accept=".csv,text/csv" required></label><button class="btn outline full" type="submit">Import and analyze CSV</button><div id="csv-result" class="muted"></div></form><div class="sample-note"><b>Need a sample?</b><button id="download-sample" class="text-btn">Download example CSV ↓</button></div></article></div><div class="notice"><b>Data handling</b><span>Only submit logs you are authorized to process. Sanitize secrets, tokens and personal data before ingestion.</span></div></section>
+  <section id="view-audit" class="view hidden"><div class="section-intro"><div><p class="muted">A trace of analyst actions performed in this workspace.</p></div></div><article class="panel"><div id="audit-list" class="audit-list"></div></article></section>
+  <footer> SENTINELSOC <span>·</span> AI-ASSISTED SECURITY OPERATIONS <span class="footer-right">DEMO / INGESTED TELEMETRY</span></footer>
+ </main>
+</div>
+<div id="detail-modal" class="modal hidden"><div class="modal-card"><button id="close-modal" class="modal-close">×</button><p class="eyebrow">EVENT INVESTIGATION</p><h2 id="detail-title">Event detail</h2><div id="detail-body"></div><div id="detail-actions" class="detail-actions"></div></div></div>
+<div id="toast" class="toast"></div>
+<script src="/static/app.js"></script>
+</body></html>
