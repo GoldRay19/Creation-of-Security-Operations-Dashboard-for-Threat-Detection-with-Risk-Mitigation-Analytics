@@ -49,7 +49,7 @@ def init_db():
           event_type TEXT NOT NULL, source_ip TEXT NOT NULL, username TEXT NOT NULL,
           asset TEXT NOT NULL, message TEXT NOT NULL, severity TEXT NOT NULL,
           risk_score INTEGER NOT NULL, confidence REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open',
-          mitre TEXT NOT NULL, recommendation TEXT NOT NULL, is_demo INTEGER NOT NULL DEFAULT 0
+          mitre TEXT NOT NULL, recommendation TEXT NOT NULL, bytes_out REAL NOT NULL DEFAULT 0, is_demo INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_events_time ON events(timestamp DESC);
         CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
@@ -59,6 +59,9 @@ def init_db():
           FOREIGN KEY(user_id) REFERENCES users(id)
         );
         """)
+        columns = {row[1] for row in con.execute("PRAGMA table_info(events)")}
+        if "bytes_out" not in columns:
+            con.execute("ALTER TABLE events ADD COLUMN bytes_out REAL NOT NULL DEFAULT 0")
         if con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             seed_events(con)
         if os.getenv("BOOTSTRAP_ADMIN_EMAIL") and os.getenv("BOOTSTRAP_ADMIN_PASSWORD"):
@@ -253,13 +256,15 @@ def ingest():
     required=("event_type","source_ip","message")
     if any(not str(data.get(k,"")).strip() for k in required):
         return jsonify(error="event_type, source_ip and message are required."),400
-    score,severity,confidence,mitre,recommendation,reasons=analyze_event(data)
     with db() as con:
-        cur=con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,is_demo)
-        VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,0)""",
+        historical = [r[0] for r in con.execute("SELECT bytes_out FROM events WHERE bytes_out > 0 ORDER BY timestamp DESC LIMIT 100").fetchall()]
+    score,severity,confidence,mitre,recommendation,reasons=analyze_event(data, historical)
+    with db() as con:
+        cur=con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,bytes_out,is_demo)
+        VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,0)""",
         (now(),str(data.get("source","manual"))[:80],str(data["event_type"])[:80],str(data["source_ip"])[:80],
          str(data.get("username","unknown"))[:120],str(data.get("asset","unassigned"))[:120],
-         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation))
+         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation,float(data.get("bytes_out",0) or 0)))
         audit(con,"event_ingested",f"Event #{cur.lastrowid}: {severity} risk {score}")
     return jsonify(event={"id":cur.lastrowid,"risk_score":score,"severity":severity,"confidence":confidence,
                           "mitre":mitre,"recommendation":recommendation,"reasons":reasons}),201
@@ -278,12 +283,14 @@ def import_csv():
         for row in reader:
             if inserted>=500: break
             if not row.get("event_type") or not row.get("source_ip") or not row.get("message"): continue
-            score,sev,conf,mitre,rec,_=analyze_event(row)
-            con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,is_demo)
-            VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,0)""",
+            with db() as history_db:
+                historical = [r[0] for r in history_db.execute("SELECT bytes_out FROM events WHERE bytes_out > 0 ORDER BY timestamp DESC LIMIT 100").fetchall()]
+            score,sev,conf,mitre,rec,_=analyze_event(row, historical)
+            con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,bytes_out,is_demo)
+            VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,0)""",
             (now(),row.get("source","csv")[:80],row["event_type"][:80],row["source_ip"][:80],
              row.get("username","unknown")[:120],row.get("asset","unassigned")[:120],row["message"][:1000],
-             sev,score,conf,mitre,rec))
+             sev,score,conf,mitre,rec,float(row.get("bytes_out",0) or 0)))
             inserted+=1
         audit(con,"csv_import",f"Imported {inserted} events")
     return jsonify(imported=inserted)
