@@ -15,11 +15,17 @@
   <p class="muted">AI-assisted threat detection, risk intelligence and incident response in one workspace.</p>
   <form id="login-form">
    <label>Email address<input name="email" type="email" autocomplete="username" placeholder="analyst@company.com" required></label>
-   <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="At least 10 characters" required></label>
+   <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Your password" required></label>
    <button class="btn primary full" type="submit">Sign in <span>→</span></button>
   </form>
-  <div class="auth-foot"><span id="auth-error" class="error"></span><span>New here? <button id="show-register" class="link-btn">Create analyst account</button></span></div>
-  <p class="tiny muted">Use your own account. No default production credentials are enabled.</p>
+  <form id="register-form" class="hidden">
+   <label>Email address<input name="email" type="email" autocomplete="email" placeholder="analyst@company.com" maxlength="254" required></label>
+   <label>Create password<input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" placeholder="At least 10 characters" required></label>
+   <label>Confirm password<input name="confirm_password" type="password" autocomplete="new-password" minlength="10" maxlength="256" placeholder="Re-enter your password" required></label>
+   <button class="btn primary full" type="submit">Create account <span>→</span></button>
+  </form>
+  <div class="auth-foot"><span id="auth-error" class="error" role="alert"></span><span id="auth-switch">New here? <button id="show-register" class="link-btn" type="button">Create analyst account</button></span></div>
+  <p class="tiny muted">Accounts are created in this workspace. Use a unique password.</p>
  </div>
  <div class="auth-aside"><div class="orb"></div><div class="aside-copy"><span class="live-dot"></span> THREAT INTELLIGENCE / LIVE WORKSPACE<h2>Clarity in the<br>noise of security.</h2><p>Correlate events. Prioritize risk. Respond with confidence.</p></div><div class="aside-bottom">SENTINELSOC <span>●</span> DEFENSE IN DEPTH</div></div>
 </div>
