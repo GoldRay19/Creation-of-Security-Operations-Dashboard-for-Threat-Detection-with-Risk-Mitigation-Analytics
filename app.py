@@ -138,6 +138,27 @@ def analyze_event(payload, historical=None):
       (("impossible travel","unusual geography","new geography","mfa fatigue","push bombing"),30,"T1078","Suspicious identity access context"),
       (("insider threat","bulk download","unusual data access","off-hours access"),28,"T1039","Potential insider or unusual data-access activity"),
     ]
+
+      (("ssh brute force","ssh authentication failure","repeated ssh login"),42,"T1110","SSH brute-force activity"),
+      (("rdp brute force","repeated rdp","remote desktop login failure"),40,"T1110","RDP password-guessing activity"),
+      (("web shell","webshell","asp/aspx shell","php shell"),48,"T1505.003","Web-shell or server-side persistence"),
+      (("secret exposed","api key leaked","private key exposed","hardcoded credential"),48,"T1552","Exposed secrets or credentials"),
+      (("ssrf","server-side request forgery","metadata endpoint access"),46,"T1190","Possible SSRF / cloud metadata access"),
+      (("xxe","xml external entity","external entity expansion"),45,"T1190","Possible XML external entity attack"),
+      (("unsafe deserialization","deserialization exploit","pickle payload"),45,"T1190","Unsafe deserialization indicators"),
+      (("api rate limit exceeded","api abuse","excessive api requests"),32,"T1499","API abuse / application resource exhaustion"),
+      (("account takeover","new device login","session hijack","cookie replay"),42,"T1078","Account takeover or session misuse"),
+      (("session fixation","stolen session cookie","token replay"),44,"T1550","Session or token replay indicators"),
+      (("dns amplification","amplification attack","udp reflection"),44,"T1498","Reflection / amplification denial-of-service"),
+      (("rogue dhcp","unauthorized dhcp server","dhcp offer anomaly"),38,"T1557","Possible rogue DHCP / network interception"),
+      (("arp spoof","arp poisoning","duplicate ip address"),40,"T1557","ARP spoofing / local network interception"),
+      (("tls certificate expired","invalid certificate chain","certificate mismatch","self-signed certificate"),28,"T1587","TLS certificate trust anomaly"),
+      (("supply chain compromise","malicious package","typosquatted package","dependency confusion"),46,"T1195","Software supply-chain compromise indicators"),
+      (("usb mass storage","removable media copy","usb data transfer"),30,"T1052","Possible removable-media data transfer"),
+      (("backup deletion","delete backups","backup repository wiped"),48,"T1490","Backup destruction / recovery inhibition"),
+      (("security agent stopped","edr disabled","antivirus disabled","sensor tampering"),46,"T1562","Security tooling impairment"),
+      (("admin panel exposed","publicly exposed admin","unauthenticated admin"),35,"T1190","Exposed administrative interface"),
+      (("bot traffic","automated scraping","credential validation bot"),30,"T1595","Automated bot / application probing"),
     for words, points, technique, reason in rules:
         if any(w in text for w in words):
             score += points
@@ -317,6 +338,63 @@ def ingest():
         audit(con,"event_ingested",f"Event #{cur.lastrowid}: {severity} risk {score}")
     return jsonify(event={"id":cur.lastrowid,"risk_score":score,"severity":severity,"confidence":confidence,
                           "mitre":mitre,"recommendation":recommendation,"reasons":reasons}),201
+
+@app.post("/api/threat-hunt")
+@require_auth
+def threat_hunt():
+    data = request.get_json(silent=True) or {}
+    query = str(data.get("query", "")).strip()[:300]
+    if len(query) < 3:
+        return jsonify(error="Enter at least 3 characters describing the threat you want to find."), 400
+    q = query.lower()
+    # Translate analyst language into practical threat-family search terms.
+    aliases = {
+      "ransomware": ["ransomware","encrypted files","mass file rename","ransom note","backup deletion"],
+      "phishing": ["phishing","credential harvest","malicious attachment","spoofed sender"],
+      "login": ["login","authentication","failed","password","credential","mfa"],
+      "credential": ["credential","password","brute force","spray","login"],
+      "exfiltration": ["exfiltration","outbound","data transfer","bulk download","bytes"],
+      "malware": ["malware","trojan","backdoor","rootkit","suspicious binary","webshell"],
+      "network": ["network","port scan","reconnaissance","ddos","dns","arp","dhcp"],
+      "cloud": ["cloud","iam","bucket","access key","metadata","kubernetes","container"],
+      "web": ["sql injection","xss","path traversal","ssrf","xxe","webshell","api abuse"],
+      "insider": ["insider","bulk download","off-hours","unusual data access","usb"],
+      "privilege": ["privilege escalation","admin elevation","sudo","root access"],
+      "lateral": ["lateral movement","psexec","wmic remote","remote service"],
+      "persistence": ["persistence","scheduled task","startup item","registry","webshell"],
+      "denial": ["denial of service","ddos","syn flood","http flood","amplification"],
+      "vulnerability": ["vulnerability","cve-","known exploited","kev","unpatched"],
+      "supply chain": ["supply chain","malicious package","dependency confusion","typosquatting"],
+      "ssh": ["ssh","brute force","authentication failure"],
+      "rdp": ["rdp","remote desktop","login failure"],
+      "session": ["session","token replay","cookie","account takeover"],
+      "exposed secret": ["secret","api key","private key","hardcoded credential"]
+    }
+    terms = [q]
+    for family, words in aliases.items():
+        if family in q or any(word in q for word in words[:2] if len(word) > 4 and word in q):
+            terms.extend(words)
+    # Generic "show threats" requests default to unresolved high-risk events.
+    broad = any(x in q for x in ("threat","attack","incident","suspicious","alert"))
+    with db() as con:
+        rows = con.execute("SELECT * FROM events ORDER BY timestamp DESC,id DESC LIMIT 500").fetchall()
+    found = []
+    for row in rows:
+        item = dict(row)
+        try: reasons = json.loads(item.get("detection_reasons") or "[]")
+        except (TypeError, ValueError): reasons = []
+        haystack = " ".join([str(item.get(k,"")) for k in ("message","event_type","source","source_ip","username","asset","mitre")] + reasons).lower()
+        matched = [term for term in dict.fromkeys(terms) if term in haystack]
+        if matched or (broad and item["severity"] in ("critical","high") and item["status"] != "resolved"):
+            item["detection_reasons"] = reasons
+            item["hunt_matches"] = matched or ["Unresolved high-severity event matched broad threat request"]
+            found.append(item)
+    found.sort(key=lambda x: (x["status"] == "resolved", -int(x["risk_score"]), x["timestamp"]), reverse=False)
+    with db() as con:
+        audit(con, "threat_hunt", f"Query: {query}; matches: {len(found)}")
+    return jsonify(query=query, count=len(found), events=found[:100],
+        explanation="Results are matched against recorded event fields and explainable detection reasons. A zero-result response means no matching event exists in the telemetry currently stored; it does not prove the environment is safe.",
+        searched_events=len(rows))
 
 @app.post("/api/events/import")
 @require_auth
