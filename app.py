@@ -1,0 +1,337 @@
+import csv
+import io
+import json
+import os
+import secrets
+import sqlite3
+import statistics
+from datetime import datetime, timezone
+from functools import wraps
+
+from flask import Flask, jsonify, request, session, send_from_directory
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.getenv("DATA_DIR", os.path.join(BASE, "data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.path.join(DATA_DIR, "soc_dashboard.db")
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+app.config.update(
+    SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_hex(32),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("RENDER", "") == "true",
+    PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
+    MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+)
+
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+def init_db():
+    with db() as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS users(
+          id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL,
+          password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'analyst',
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS events(
+          id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, source TEXT NOT NULL,
+          event_type TEXT NOT NULL, source_ip TEXT NOT NULL, username TEXT NOT NULL,
+          asset TEXT NOT NULL, message TEXT NOT NULL, severity TEXT NOT NULL,
+          risk_score INTEGER NOT NULL, confidence REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+          mitre TEXT NOT NULL, recommendation TEXT NOT NULL, is_demo INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_time ON events(timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
+        CREATE TABLE IF NOT EXISTS audit_log(
+          id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT NOT NULL,
+          detail TEXT NOT NULL, created_at TEXT NOT NULL,
+          FOREIGN KEY(user_id) REFERENCES users(id)
+        );
+        """)
+        if con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
+            seed_events(con)
+        if os.getenv("BOOTSTRAP_ADMIN_EMAIL") and os.getenv("BOOTSTRAP_ADMIN_PASSWORD"):
+            email = os.environ["BOOTSTRAP_ADMIN_EMAIL"].strip().lower()
+            con.execute("INSERT OR IGNORE INTO users(email,password_hash,role,created_at) VALUES(?,?,?,?)",
+                        (email, generate_password_hash(os.environ["BOOTSTRAP_ADMIN_PASSWORD"]), "admin", now()))
+
+def seed_events(con):
+    samples = [
+      ("authentication","203.0.113.45","admin","vpn-gateway-01","Repeated failed administrator logins from unfamiliar IP", "critical",94,.96,"T1110","Block source IP, verify account and enforce MFA"),
+      ("network","198.51.100.23","svc-backup","db-prod-02","Unexpected outbound transfer volume outside maintenance window","high",82,.89,"T1041","Isolate host if confirmed; inspect egress and backup jobs"),
+      ("endpoint","192.0.2.88","j.smith","workstation-14","Suspicious PowerShell execution with encoded command arguments","high",79,.91,"T1059.001","Collect endpoint triage data and review process ancestry"),
+      ("vulnerability","10.0.4.12","system","web-app-01","Internet-facing asset reports a known exploited vulnerability","critical",96,.98,"T1190","Prioritize emergency patching and restrict exposure"),
+      ("authentication","203.0.113.45","analyst","vpn-gateway-01","Multiple failed logins followed by a successful session","critical",91,.94,"T1078","Revoke sessions, reset credentials and inspect MFA events"),
+      ("dns","198.51.100.71","unknown","dns-resolver-01","Repeated DNS requests to a newly observed suspicious domain","medium",61,.76,"T1071.004","Review DNS telemetry and block only after validation"),
+      ("firewall","192.0.2.140","unknown","edge-firewall-01","Port scan pattern across multiple internal services","medium",58,.82,"T1046","Rate-limit source and check exposed services"),
+      ("endpoint","10.0.8.33","m.lee","laptop-33","Unusual privilege escalation attempt on endpoint","high",77,.87,"T1068","Review privilege changes and endpoint alerts"),
+      ("authentication","198.51.100.90","r.patel","identity-provider","Login from a new geography at an unusual hour","medium",54,.69,"T1078","Verify with user and review session risk"),
+      ("network","10.0.2.20","system","proxy-01","Large outbound data transfer detected","low",32,.64,"T1041","Compare with normal business traffic baseline"),
+      ("vulnerability","10.0.4.18","system","api-prod-02","Critical package vulnerability detected in asset inventory","high",85,.93,"T1190","Patch affected dependency and validate deployment"),
+      ("authentication","203.0.113.99","guest","sso-01","Password spray pattern across multiple accounts","critical",92,.97,"T1110.003","Throttle authentication and investigate affected accounts"),
+    ]
+    for i, s in enumerate(samples):
+        con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,is_demo)
+        VALUES(?,?,?,?,?,?,?,?,?,?,? ,?,?,1)""",
+        (datetime.now(timezone.utc).isoformat(), s[0],s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7],"open",s[8],s[9]))
+
+def analyze_event(payload, historical=None):
+    text = " ".join(str(payload.get(k, "")) for k in ("event_type","message","source","username")).lower()
+    score, reasons, mitre = 12, [], "T1046"
+    rules = [
+      (("password spray","spray","brute force","repeated failed","failed login"), 48, "T1110", "Repeated authentication failures"),
+      (("powershell","encoded command","script execution"), 42, "T1059.001", "Potential suspicious script execution"),
+      (("privilege escalation","root access","admin elevation"), 40, "T1068", "Privilege escalation indicator"),
+      (("data exfiltration","large outbound","unexpected outbound","data transfer"), 38, "T1041", "Unusual outbound data movement"),
+      (("known exploited","kev","critical vulnerability","cve-"), 45, "T1190", "Known or critical vulnerability indicator"),
+      (("port scan","scan across","reconnaissance"), 30, "T1046", "Network reconnaissance pattern"),
+      (("suspicious domain","malware","command and control","c2"), 40, "T1071", "Potential command-and-control indicator"),
+      (("impossible travel","unusual geography","new geography"), 25, "T1078", "Unusual account access context"),
+    ]
+    for words, points, technique, reason in rules:
+        if any(w in text for w in words):
+            score += points
+            reasons.append(reason)
+            mitre = technique
+    try:
+        failed = int(payload.get("failed_attempts", 0) or 0)
+        if failed >= 5:
+            score += min(25, failed * 3)
+            reasons.append(f"Elevated failed-attempt count ({failed})")
+            mitre = "T1110"
+    except (ValueError, TypeError):
+        pass
+    # Robust outlier scoring for numeric telemetry; no training data is required.
+    try:
+        volume = float(payload.get("bytes_out", 0) or 0)
+        if volume > 50_000_000:
+            score += 25
+            reasons.append("Outbound volume exceeds 50 MB")
+            mitre = "T1041"
+        elif volume > 10_000_000:
+            score += 12
+            reasons.append("Elevated outbound volume")
+    except (ValueError, TypeError):
+        pass
+    if historical and len(historical) >= 5:
+        try:
+            values = [float(v) for v in historical if v is not None]
+            current = float(payload.get("bytes_out", 0) or 0)
+            if len(values) >= 5 and current > 0:
+                med = statistics.median(values)
+                deviations = [abs(v-med) for v in values]
+                mad = statistics.median(deviations) or 1
+                robust_z = 0.6745 * abs(current-med) / mad
+                if robust_z >= 3.5:
+                    score += 18
+                    reasons.append("Robust statistical anomaly against recent baseline")
+        except (ValueError, TypeError, statistics.StatisticsError):
+            pass
+    score = max(0, min(100, score))
+    severity = "critical" if score >= 85 else "high" if score >= 70 else "medium" if score >= 45 else "low"
+    confidence = round(min(.99, .55 + len(reasons)*.11 + score/500), 2)
+    recommendation = {
+      "critical":"Escalate immediately; preserve evidence, contain affected assets and verify the incident.",
+      "high":"Investigate promptly; validate indicators and apply targeted containment if confirmed.",
+      "medium":"Correlate with surrounding events and verify whether activity is expected.",
+      "low":"Monitor and compare with the normal activity baseline."
+    }[severity]
+    return score, severity, confidence, mitre, recommendation, reasons
+
+def require_auth(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not session.get("user_id"):
+            return jsonify(error="Authentication required"), 401
+        return fn(*args, **kwargs)
+    return wrapped
+
+def audit(con, action, detail):
+    con.execute("INSERT INTO audit_log(user_id,action,detail,created_at) VALUES(?,?,?,?)",
+                (session.get("user_id"), action, detail[:500], now()))
+
+@app.get("/")
+def home():
+    return send_from_directory(BASE, "index.html")
+
+@app.get("/health")
+def health():
+    return jsonify(status="ok", service="soc-dashboard", timestamp=now())
+
+@app.post("/api/auth/register")
+def register():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email","")).strip().lower()
+    password = str(data.get("password",""))
+    if len(email) > 254 or "@" not in email or len(password) < 10:
+        return jsonify(error="Enter a valid email and a password of at least 10 characters."), 400
+    try:
+        with db() as con:
+            cur = con.execute("INSERT INTO users(email,password_hash,role,created_at) VALUES(?,?,?,?)",
+                              (email,generate_password_hash(password),"analyst",now()))
+            session.clear(); session["user_id"] = cur.lastrowid; session["email"] = email
+            session["role"] = "analyst"; session.permanent = True
+            audit(con,"register","New analyst account")
+        return jsonify(user={"email":email,"role":"analyst"})
+    except sqlite3.IntegrityError:
+        return jsonify(error="An account with this email already exists."), 409
+
+@app.post("/api/auth/login")
+def login():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email","")).strip().lower()
+    with db() as con:
+        user = con.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
+        if not user or not check_password_hash(user["password_hash"],str(data.get("password",""))):
+            return jsonify(error="Incorrect email or password."), 401
+        session.clear(); session["user_id"]=user["id"]; session["email"]=user["email"]
+        session["role"]=user["role"]; session.permanent=True
+        audit(con,"login","Successful login")
+    return jsonify(user={"email":user["email"],"role":user["role"]})
+
+@app.post("/api/auth/logout")
+@require_auth
+def logout():
+    with db() as con: audit(con,"logout","User signed out")
+    session.clear()
+    return jsonify(ok=True)
+
+@app.get("/api/auth/me")
+def me():
+    if not session.get("user_id"): return jsonify(user=None)
+    return jsonify(user={"email":session.get("email"),"role":session.get("role")})
+
+@app.get("/api/dashboard")
+@require_auth
+def dashboard():
+    with db() as con:
+        rows = con.execute("SELECT severity,COUNT(*) n FROM events GROUP BY severity").fetchall()
+        totals = {r["severity"]:r["n"] for r in rows}
+        total = con.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        open_count = con.execute("SELECT COUNT(*) FROM events WHERE status='open'").fetchone()[0]
+        critical = con.execute("SELECT COUNT(*) FROM events WHERE severity='critical' AND status='open'").fetchone()[0]
+        avg = con.execute("SELECT COALESCE(ROUND(AVG(risk_score)),0) FROM events WHERE status='open'").fetchone()[0]
+        trend = con.execute("""SELECT substr(timestamp,1,10) day,COUNT(*) count,
+            SUM(CASE WHEN severity IN ('critical','high') THEN 1 ELSE 0 END) serious
+            FROM events GROUP BY day ORDER BY day DESC LIMIT 7""").fetchall()
+        sources = con.execute("SELECT source,COUNT(*) count FROM events GROUP BY source ORDER BY count DESC LIMIT 8").fetchall()
+        recent = con.execute("SELECT * FROM events ORDER BY timestamp DESC,id DESC LIMIT 8").fetchall()
+    return jsonify(metrics={"total_events":total,"open_incidents":open_count,"critical_open":critical,
+        "average_risk":avg,"severity":totals},trend=[dict(x) for x in reversed(trend)],
+        sources=[dict(x) for x in sources],recent=[dict(x) for x in recent])
+
+@app.get("/api/events")
+@require_auth
+def events():
+    where, args = [], []
+    for key in ("severity","status","source"):
+        value=request.args.get(key)
+        if value and value.lower()!="all": where.append(key+"=?"); args.append(value.lower() if key=="severity" or key=="status" else value)
+    q=request.args.get("q","").strip()
+    if q:
+        where.append("(message LIKE ? OR source_ip LIKE ? OR username LIKE ? OR asset LIKE ?)")
+        args += [f"%{q}%"]*4
+    sql="SELECT * FROM events"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY timestamp DESC,id DESC LIMIT 250"
+    with db() as con: rows=con.execute(sql,args).fetchall()
+    return jsonify(events=[dict(r) for r in rows])
+
+@app.post("/api/events")
+@require_auth
+def ingest():
+    data=request.get_json(silent=True) or {}
+    required=("event_type","source_ip","message")
+    if any(not str(data.get(k,"")).strip() for k in required):
+        return jsonify(error="event_type, source_ip and message are required."),400
+    score,severity,confidence,mitre,recommendation,reasons=analyze_event(data)
+    with db() as con:
+        cur=con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,is_demo)
+        VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,0)""",
+        (now(),str(data.get("source","manual"))[:80],str(data["event_type"])[:80],str(data["source_ip"])[:80],
+         str(data.get("username","unknown"))[:120],str(data.get("asset","unassigned"))[:120],
+         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation))
+        audit(con,"event_ingested",f"Event #{cur.lastrowid}: {severity} risk {score}")
+    return jsonify(event={"id":cur.lastrowid,"risk_score":score,"severity":severity,"confidence":confidence,
+                          "mitre":mitre,"recommendation":recommendation,"reasons":reasons}),201
+
+@app.post("/api/events/import")
+@require_auth
+def import_csv():
+    if "file" not in request.files: return jsonify(error="Choose a CSV file."),400
+    raw=request.files["file"].read().decode("utf-8-sig",errors="replace")
+    reader=csv.DictReader(io.StringIO(raw))
+    required={"event_type","source_ip","message"}
+    if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+        return jsonify(error="CSV must include event_type, source_ip and message columns."),400
+    inserted=0
+    with db() as con:
+        for row in reader:
+            if inserted>=500: break
+            if not row.get("event_type") or not row.get("source_ip") or not row.get("message"): continue
+            score,sev,conf,mitre,rec,_=analyze_event(row)
+            con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,is_demo)
+            VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,0)""",
+            (now(),row.get("source","csv")[:80],row["event_type"][:80],row["source_ip"][:80],
+             row.get("username","unknown")[:120],row.get("asset","unassigned")[:120],row["message"][:1000],
+             sev,score,conf,mitre,rec))
+            inserted+=1
+        audit(con,"csv_import",f"Imported {inserted} events")
+    return jsonify(imported=inserted)
+
+@app.patch("/api/events/<int:event_id>")
+@require_auth
+def update_event(event_id):
+    data=request.get_json(silent=True) or {}
+    status=data.get("status")
+    if status not in ("open","investigating","resolved","false_positive"):
+        return jsonify(error="Invalid incident status."),400
+    with db() as con:
+        cur=con.execute("UPDATE events SET status=? WHERE id=?",(status,event_id))
+        if cur.rowcount==0: return jsonify(error="Event not found."),404
+        audit(con,"incident_status",f"Event #{event_id} set to {status}")
+    return jsonify(ok=True,id=event_id,status=status)
+
+@app.get("/api/reports/export")
+@require_auth
+def export_csv():
+    with db() as con: rows=con.execute("SELECT * FROM events ORDER BY timestamp DESC").fetchall()
+    output=io.StringIO(); writer=csv.writer(output)
+    writer.writerow(rows[0].keys() if rows else ["id","timestamp","source","event_type","source_ip","username","asset","message","severity","risk_score","confidence","status","mitre","recommendation","is_demo"])
+    for row in rows: writer.writerow(list(row))
+    from flask import Response
+    return Response(output.getvalue(),mimetype="text/csv",headers={"Content-Disposition":"attachment; filename=soc-events.csv"})
+
+@app.get("/api/audit")
+@require_auth
+def audit_events():
+    with db() as con:
+        rows=con.execute("""SELECT a.action,a.detail,a.created_at,u.email FROM audit_log a
+        LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100""").fetchall()
+    return jsonify(audit=[dict(r) for r in rows])
+
+@app.get("/api/intelligence")
+@require_auth
+def intelligence():
+    with db() as con:
+        rows=con.execute("SELECT mitre,COUNT(*) count,MAX(risk_score) max_risk FROM events GROUP BY mitre ORDER BY count DESC").fetchall()
+        types=con.execute("SELECT event_type,COUNT(*) count FROM events GROUP BY event_type ORDER BY count DESC").fetchall()
+    return jsonify(techniques=[dict(r) for r in rows],event_types=[dict(r) for r in types],
+        framework="MITRE ATT&CK Enterprise",feed_status="Demo/local telemetry only",
+        note="External threat-feed enrichment is not configured. Connect an authorized feed before treating indicators as verified intelligence.")
+
+@app.errorhandler(413)
+def too_large(_): return jsonify(error="Upload too large. Maximum request size is 2 MB."),413
+
+init_db()
+if __name__ == "__main__":
+    app.run(host="0.0.0.0",port=int(os.getenv("PORT", "10000")))
