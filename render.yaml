@@ -1,1 +1,21 @@
-services:\n  - type: web\n    name: sentinelsoc-dashboard\n    runtime: python\n    plan: starter\n    buildCommand: pip install -r requirements.txt\n    startCommand: gunicorn app:app --workers 2 --threads 4 --timeout 120\n    healthCheckPath: /health\n    envVars:\n      - key: PYTHON_VERSION\n        value: 3.12.8\n      - key: SECRET_KEY\n        generateValue: true\n      - key: DATA_DIR\n        value: /var/data\n      - key: RENDER\n        value: true\n    disk:\n      name: sentinelsoc-data\n      mountPath: /var/data\n      sizeGB: 1\n
+services:
+  - type: web
+    name: sentinelsoc-dashboard
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 2 --threads 4 --timeout 120
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATA_DIR
+        value: /var/data
+      - key: RENDER
+        value: "true"
+    disk:
+      name: sentinelsoc-data
+      mountPath: /var/data
+      sizeGB: 1
