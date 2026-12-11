@@ -66,7 +66,8 @@ def init_db():
           event_type TEXT NOT NULL, source_ip TEXT NOT NULL, username TEXT NOT NULL,
           asset TEXT NOT NULL, message TEXT NOT NULL, severity TEXT NOT NULL,
           risk_score INTEGER NOT NULL, confidence REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open',
-          mitre TEXT NOT NULL, recommendation TEXT NOT NULL, bytes_out REAL NOT NULL DEFAULT 0, is_demo INTEGER NOT NULL DEFAULT 0
+          mitre TEXT NOT NULL, recommendation TEXT NOT NULL, bytes_out REAL NOT NULL DEFAULT 0, is_demo INTEGER NOT NULL DEFAULT 0,
+          detection_reasons TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_events_time ON events(timestamp DESC);
         CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
@@ -79,6 +80,8 @@ def init_db():
         columns = {row[1] for row in con.execute("PRAGMA table_info(events)")}
         if "bytes_out" not in columns:
             con.execute("ALTER TABLE events ADD COLUMN bytes_out REAL NOT NULL DEFAULT 0")
+        if "detection_reasons" not in columns:
+            con.execute("ALTER TABLE events ADD COLUMN detection_reasons TEXT NOT NULL DEFAULT '[]'")
         if con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             seed_events(con)
         if os.getenv("BOOTSTRAP_ADMIN_EMAIL") and os.getenv("BOOTSTRAP_ADMIN_PASSWORD"):
@@ -109,15 +112,31 @@ def seed_events(con):
 def analyze_event(payload, historical=None):
     text = " ".join(str(payload.get(k, "")) for k in ("event_type","message","source","username")).lower()
     score, reasons, mitre = 12, [], "T1046"
+    # Explainable heuristic coverage across common SOC telemetry families.
     rules = [
-      (("password spray","spray","brute force","repeated failed","failed login"), 48, "T1110", "Repeated authentication failures"),
-      (("powershell","encoded command","script execution"), 42, "T1059.001", "Potential suspicious script execution"),
-      (("privilege escalation","root access","admin elevation"), 40, "T1068", "Privilege escalation indicator"),
-      (("data exfiltration","large outbound","unexpected outbound","data transfer"), 38, "T1041", "Unusual outbound data movement"),
-      (("known exploited","kev","critical vulnerability","cve-"), 45, "T1190", "Known or critical vulnerability indicator"),
-      (("port scan","scan across","reconnaissance"), 30, "T1046", "Network reconnaissance pattern"),
-      (("suspicious domain","malware","command and control","c2"), 40, "T1071", "Potential command-and-control indicator"),
-      (("impossible travel","unusual geography","new geography"), 25, "T1078", "Unusual account access context"),
+      (("password spray","spray attack","brute force","repeated failed","failed login","authentication failure"),48,"T1110","Credential attack / brute-force indicators"),
+      (("credential stuffing","stolen credentials","password reuse"),42,"T1110","Credential-stuffing indicators"),
+      (("phishing","credential harvest","malicious attachment","spoofed sender","suspicious email","email impersonation"),42,"T1566","Phishing / social-engineering indicators"),
+      (("ransomware","encrypted files","mass file rename","ransom note","shadow copy deletion"),55,"T1486","Ransomware / destructive encryption indicators"),
+      (("malware","trojan","backdoor","rootkit","malicious payload","suspicious binary"),44,"T1204","Malware / payload indicators"),
+      (("powershell","encoded command","script execution","wscript","cscript","bash -c"),38,"T1059.001","Suspicious command or script execution"),
+      (("privilege escalation","root access","admin elevation","sudoers","token impersonation"),42,"T1068","Privilege escalation indicators"),
+      (("data exfiltration","large outbound","unexpected outbound","data transfer","sensitive files uploaded"),42,"T1041","Possible data exfiltration"),
+      (("known exploited","kev","critical vulnerability","cve-","unpatched vulnerability"),45,"T1190","Exploitable vulnerability / exposed application"),
+      (("port scan","scan across","reconnaissance","service discovery"),30,"T1046","Network scanning / reconnaissance"),
+      (("suspicious domain","command and control","c2 beacon","beaconing","dns tunneling"),44,"T1071","Command-and-control / DNS abuse indicators"),
+      (("sql injection","union select","drop table","database injection"),48,"T1190","Possible SQL injection / database attack"),
+      (("<script>","cross-site scripting","xss payload","javascript injection"),38,"T1189","Possible cross-site scripting payload"),
+      (("../","directory traversal","path traversal","etc/passwd"),42,"T1006","Path traversal / sensitive file access"),
+      (("denial of service","ddos","syn flood","http flood","traffic flood"),42,"T1498","Denial-of-service traffic pattern"),
+      (("lateral movement","remote service creation","psexec","wmic remote"),42,"T1021","Lateral movement indicators"),
+      (("persistence","scheduled task created","new startup item","registry run key"),35,"T1547","Persistence mechanism indicators"),
+      (("log cleared","audit log disabled","event log cleared","defense evasion"),42,"T1070","Log tampering / defense-evasion indicators"),
+      (("unusual cloud api","iam policy changed","access key created","public bucket","cloud privilege"),40,"T1098","Cloud identity or configuration risk"),
+      (("container escape","privileged container","kubernetes secret","docker socket"),48,"T1611","Container / Kubernetes security indicators"),
+      (("cryptominer","crypto mining","xmrig","mining pool"),44,"T1496","Cryptocurrency mining / resource hijacking"),
+      (("impossible travel","unusual geography","new geography","mfa fatigue","push bombing"),30,"T1078","Suspicious identity access context"),
+      (("insider threat","bulk download","unusual data access","off-hours access"),28,"T1039","Potential insider or unusual data-access activity"),
     ]
     for words, points, technique, reason in rules:
         if any(w in text for w in words):
@@ -271,7 +290,13 @@ def events():
         args += [f"%{q}%"]*4
     sql="SELECT * FROM events"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY timestamp DESC,id DESC LIMIT 250"
     with db() as con: rows=con.execute(sql,args).fetchall()
-    return jsonify(events=[dict(r) for r in rows])
+    result=[]
+    for row in rows:
+        item=dict(row)
+        try: item["detection_reasons"]=json.loads(item.get("detection_reasons") or "[]")
+        except (TypeError, ValueError): item["detection_reasons"]=[]
+        result.append(item)
+    return jsonify(events=result)
 
 @app.post("/api/events")
 @require_auth
@@ -285,10 +310,10 @@ def ingest():
     score,severity,confidence,mitre,recommendation,reasons=analyze_event(data, historical)
     with db() as con:
         cur=con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,bytes_out,is_demo)
-        VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,0)""",
+        VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,?,0)""",
         (now(),str(data.get("source","manual"))[:80],str(data["event_type"])[:80],str(data["source_ip"])[:80],
          str(data.get("username","unknown"))[:120],str(data.get("asset","unassigned"))[:120],
-         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation,float(data.get("bytes_out",0) or 0)))
+         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation,float(data.get("bytes_out",0) or 0),json.dumps(reasons)))
         audit(con,"event_ingested",f"Event #{cur.lastrowid}: {severity} risk {score}")
     return jsonify(event={"id":cur.lastrowid,"risk_score":score,"severity":severity,"confidence":confidence,
                           "mitre":mitre,"recommendation":recommendation,"reasons":reasons}),201
@@ -309,12 +334,12 @@ def import_csv():
             if not row.get("event_type") or not row.get("source_ip") or not row.get("message"): continue
             with db() as history_db:
                 historical = [r[0] for r in history_db.execute("SELECT bytes_out FROM events WHERE bytes_out > 0 ORDER BY timestamp DESC LIMIT 100").fetchall()]
-            score,sev,conf,mitre,rec,_=analyze_event(row, historical)
+            score,sev,conf,mitre,rec,_reasons=analyze_event(row, historical)
             con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,bytes_out,is_demo)
-            VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,0)""",
+            VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,?,0)""",
             (now(),row.get("source","csv")[:80],row["event_type"][:80],row["source_ip"][:80],
              row.get("username","unknown")[:120],row.get("asset","unassigned")[:120],row["message"][:1000],
-             sev,score,conf,mitre,rec,float(row.get("bytes_out",0) or 0)))
+             sev,score,conf,mitre,rec,float(row.get("bytes_out",0) or 0),json.dumps(_reasons)))
             inserted+=1
         audit(con,"csv_import",f"Imported {inserted} events")
     return jsonify(imported=inserted)
