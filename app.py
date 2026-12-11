@@ -330,11 +330,11 @@ def ingest():
         historical = [r[0] for r in con.execute("SELECT bytes_out FROM events WHERE bytes_out > 0 ORDER BY timestamp DESC LIMIT 100").fetchall()]
     score,severity,confidence,mitre,recommendation,reasons=analyze_event(data, historical)
     with db() as con:
-        cur=con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,bytes_out,is_demo)
+        cur=con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,detection_reasons,bytes_out,is_demo)
         VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,?,0)""",
         (now(),str(data.get("source","manual"))[:80],str(data["event_type"])[:80],str(data["source_ip"])[:80],
          str(data.get("username","unknown"))[:120],str(data.get("asset","unassigned"))[:120],
-         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation,float(data.get("bytes_out",0) or 0),json.dumps(reasons)))
+         str(data["message"])[:1000],severity,score,confidence,mitre,recommendation,json.dumps(reasons),float(data.get("bytes_out",0) or 0)))
         audit(con,"event_ingested",f"Event #{cur.lastrowid}: {severity} risk {score}")
     return jsonify(event={"id":cur.lastrowid,"risk_score":score,"severity":severity,"confidence":confidence,
                           "mitre":mitre,"recommendation":recommendation,"reasons":reasons}),201
@@ -413,11 +413,11 @@ def import_csv():
             with db() as history_db:
                 historical = [r[0] for r in history_db.execute("SELECT bytes_out FROM events WHERE bytes_out > 0 ORDER BY timestamp DESC LIMIT 100").fetchall()]
             score,sev,conf,mitre,rec,_reasons=analyze_event(row, historical)
-            con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,bytes_out,is_demo)
+            con.execute("""INSERT INTO events(timestamp,source,event_type,source_ip,username,asset,message,severity,risk_score,confidence,status,mitre,recommendation,detection_reasons,bytes_out,is_demo)
             VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?,?,?,0)""",
             (now(),row.get("source","csv")[:80],row["event_type"][:80],row["source_ip"][:80],
              row.get("username","unknown")[:120],row.get("asset","unassigned")[:120],row["message"][:1000],
-             sev,score,conf,mitre,rec,float(row.get("bytes_out",0) or 0),json.dumps(_reasons)))
+             sev,score,conf,mitre,rec,json.dumps(_reasons),float(row.get("bytes_out",0) or 0)))
             inserted+=1
         audit(con,"csv_import",f"Imported {inserted} events")
     return jsonify(imported=inserted)
