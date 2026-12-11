@@ -137,8 +137,6 @@ def analyze_event(payload, historical=None):
       (("cryptominer","crypto mining","xmrig","mining pool"),44,"T1496","Cryptocurrency mining / resource hijacking"),
       (("impossible travel","unusual geography","new geography","mfa fatigue","push bombing"),30,"T1078","Suspicious identity access context"),
       (("insider threat","bulk download","unusual data access","off-hours access"),28,"T1039","Potential insider or unusual data-access activity"),
-    ]
-
       (("ssh brute force","ssh authentication failure","repeated ssh login"),42,"T1110","SSH brute-force activity"),
       (("rdp brute force","repeated rdp","remote desktop login failure"),40,"T1110","RDP password-guessing activity"),
       (("web shell","webshell","asp/aspx shell","php shell"),48,"T1505.003","Web-shell or server-side persistence"),
@@ -159,6 +157,7 @@ def analyze_event(payload, historical=None):
       (("security agent stopped","edr disabled","antivirus disabled","sensor tampering"),46,"T1562","Security tooling impairment"),
       (("admin panel exposed","publicly exposed admin","unauthenticated admin"),35,"T1190","Exposed administrative interface"),
       (("bot traffic","automated scraping","credential validation bot"),30,"T1595","Automated bot / application probing"),
+    ]
     for words, points, technique, reason in rules:
         if any(w in text for w in words):
             score += points
